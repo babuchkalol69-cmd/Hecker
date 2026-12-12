@@ -1,0 +1,970 @@
+local Players = game:GetService("Players")
+local RS = game:GetService("ReplicatedStorage")
+local UIS = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local CoreGui = game:GetService("CoreGui")
+local Teams = game:GetService("Teams")
+
+local LP = Players.LocalPlayer
+local mouse = LP:GetMouse()
+local camera = workspace.CurrentCamera
+
+local G = getgenv()
+
+-- Singleton protection
+if typeof(STATE) ~= "table" then
+    if G.__AF_SINGLETON == true then
+        warn("[ArsenalFinal] already running, exiting (don't execute twice)")
+        return
+    end
+    G.__AF_SINGLETON = true
+end
+
+-- --- SETTINGS & FLAGS ---
+if G.__ArsenalRapid3 == nil then G.__ArsenalRapid3 = { enabled = true } end
+if G.__ArsenalHitbox3 == nil then G.__ArsenalHitbox3 = { enabled = true } end
+if G.__ArsenalOrig3 == nil then G.__ArsenalOrig3 = {} end
+if G.__ArsenalHitboxOrig3 == nil then G.__ArsenalHitboxOrig3 = {} end
+
+local gunFlags = G.__ArsenalRapid3
+local hbFlags = G.__ArsenalHitbox3
+local gunOrig = G.__ArsenalOrig3
+local hbOrig = G.__ArsenalHitboxOrig3
+
+if gunFlags.rapid == nil then gunFlags.rapid = true end
+if gunFlags.infinite == nil then gunFlags.infinite = true end
+if gunFlags.norecoil == nil then gunFlags.norecoil = true end
+
+local Settings = {
+    AimbotActive = false,
+    TeamCheckEnabled = true,
+    TargetPart = "Head",
+    FovVisible = true,
+    FovRadius = 35,
+    StickyAimEnabled = true,
+    WallCheckEnabled = false,
+    
+    EspEnabled = true, -- Default to ON so it works instantly
+    EspNames = true,
+    EspHealth = true,
+    EspDistance = true,
+    HighlightAlpha = 0.5
+}
+
+local holdingRightClick = false
+local currentTarget = nil
+
+local FIRE_RATE = 0.03
+local NO_RECOIL = 0
+local STOCK_HB = Vector3.new(1.4497, 1.3017, 1.3017)
+local STOCK_BODY_HB = Vector3.new(4.5, 4, 4)
+local STOCK_HRP = Vector3.new(2, 2, 2)
+local STOCK_UPPER = Vector3.new(2, 1.6, 1)
+local TORSO_PARTS = { "UpperTorso" }
+local hbCollide = {}
+local hbMass = {}
+
+if hbFlags.mode == nil then hbFlags.mode = "Head" end
+if hbFlags.size == nil then hbFlags.size = 16 end
+hbFlags.headSize = Vector3.new(hbFlags.size, hbFlags.size, hbFlags.size)
+hbFlags.bodySize = Vector3.new(hbFlags.size, hbFlags.size, hbFlags.size)
+if hbFlags.mixedChance == nil then hbFlags.mixedChance = 50 end
+
+local _mixedCache = setmetatable({}, { __mode = "k" })
+
+-- --- FOV CIRCLE (Drawing API) ---
+local fovCircle = nil
+pcall(function()
+    fovCircle = Drawing.new("Circle")
+    fovCircle.Visible = Settings.FovVisible
+    fovCircle.Color = Color3.fromRGB(255, 255, 255)
+    fovCircle.Thickness = 1
+    fovCircle.NumSides = 64
+    fovCircle.Radius = Settings.FovRadius * 3
+    fovCircle.Filled = false
+end)
+
+local function connect(sig, fn)
+    if typeof(STATE) == "table" and STATE.connect then
+        STATE.connect(sig, fn)
+    else
+        return sig:Connect(fn)
+    end
+end
+
+local function cleanup(fn)
+    if typeof(STATE) == "table" and STATE.onCleanup then
+        STATE.onCleanup(fn)
+    end
+end
+
+-- --- ARSENAL GUN MODS ---
+local function saveGunOrig(w)
+    local o = gunOrig[w.Name]
+    if o then
+        if o.recoil == nil then
+            local rc = w:FindFirstChild("RecoilControl")
+            if rc and rc:IsA("NumberValue") then o.recoil = rc.Value end
+        end
+        return
+    end
+    local fr = w:FindFirstChild("FireRate")
+    local au = w:FindFirstChild("Auto")
+    local rc = w:FindFirstChild("RecoilControl")
+    gunOrig[w.Name] = {
+        fr = (fr and fr:IsA("NumberValue")) and fr.Value or nil,
+        auto = (au and au:IsA("BoolValue")) and au.Value or nil,
+        recoil = (rc and rc:IsA("NumberValue")) and rc.Value or nil,
+        hadInfinite = w:FindFirstChild("Infinite") ~= nil,
+        addedInfinite = false,
+    }
+end
+
+local function applyGuns()
+    local weapons = RS:FindFirstChild("Weapons")
+    if not weapons then return 0 end
+    local n = 0
+    for _, w in ipairs(weapons:GetChildren()) do
+        if w:FindFirstChild("FireRate") == nil then continue end
+        saveGunOrig(w)
+        local o = gunOrig[w.Name]
+        local fr = w:FindFirstChild("FireRate")
+        if fr:IsA("NumberValue") then
+            pcall(function() fr.Value = gunFlags.rapid and FIRE_RATE or o.fr end)
+        end
+        local au = w:FindFirstChild("Auto")
+        if au and au:IsA("BoolValue") then
+            pcall(function() au.Value = gunFlags.rapid and true or o.auto end)
+        end
+        local rc = w:FindFirstChild("RecoilControl")
+        if rc and rc:IsA("NumberValue") then
+            pcall(function() rc.Value = gunFlags.norecoil and NO_RECOIL or o.recoil end)
+        end
+        if gunFlags.infinite then
+            if w:FindFirstChild("Infinite") == nil then
+                pcall(function()
+                    local f = Instance.new("Folder")
+                    f.Name = "Infinite"
+                    f.Parent = w
+                end)
+                o.addedInfinite = true
+            end
+        else
+            if o.addedInfinite and not o.hadInfinite then
+                local m = w:FindFirstChild("Infinite")
+                if m then pcall(function() m:Destroy() end) end
+                o.addedInfinite = false
+            end
+        end
+        n += 1
+    end
+    return n
+end
+
+local function patchLiveTool(tool)
+    local fr = tool:FindFirstChild("FireRate")
+    if fr and fr:IsA("NumberValue") and gunFlags.rapid then
+        pcall(function() fr.Value = FIRE_RATE end)
+    end
+    local au = tool:FindFirstChild("Auto")
+    if au and au:IsA("BoolValue") and gunFlags.rapid then
+        pcall(function() au.Value = true end)
+    end
+    local rc = tool:FindFirstChild("RecoilControl")
+    if rc and rc:IsA("NumberValue") and gunFlags.norecoil then
+        pcall(function() rc.Value = NO_RECOIL end)
+    end
+    if gunFlags.infinite and tool:FindFirstChild("Infinite") == nil then
+        pcall(function()
+            local f = Instance.new("Folder")
+            f.Name = "Infinite"
+            f.Parent = tool
+        end)
+    end
+end
+
+local function isEnemyChar(model)
+    if not model or model == LP.Character then return false end
+    local plr = Players:GetPlayerFromCharacter(model)
+    if plr == nil or plr == LP then return false end
+    local wk = RS:FindFirstChild("wkspc")
+    local ffa = wk and wk:FindFirstChild("FFA")
+    if ffa and ffa:IsA("BoolValue") and ffa.Value then return true end
+    if LP.Team == nil then return true end -- Fallback if teams aren't loaded
+    return plr.Team ~= LP.Team
+end
+
+local function isBig(hb)
+    return hb and hb:IsA("BasePart") and hb.Size.X > 2.5
+end
+
+local function isTorsoBig(model)
+    for _, n in ipairs(TORSO_PARTS) do
+        local p = model:FindFirstChild(n)
+        if p and p:IsA("BasePart") and p.Size.X > 3 then return true end
+    end
+    return false
+end
+
+local function getHead(model)
+    local hb = model:FindFirstChild("HeadHB")
+    if hb and hb:IsA("BasePart") then return hb end
+    return nil
+end
+
+local function restoreStaleHitbox(model)
+    local bd = model:FindFirstChild("Hitbox")
+    if bd and bd:IsA("BasePart") and bd.Size.X > 6 then
+        local key = bd:GetFullName()
+        pcall(function()
+            bd.Size = hbOrig[key] or STOCK_BODY_HB
+            bd.Massless = true
+            bd.CanTouch = true
+        end)
+        local ad = bd:FindFirstChild("BodyShow")
+        if ad then pcall(function() ad:Destroy() end) end
+    elseif bd and bd:IsA("BasePart") then
+        local ad = bd:FindFirstChild("BodyShow")
+        if ad then pcall(function() ad:Destroy() end) end
+    end
+end
+
+local function decideHit(model)
+    local m = hbFlags.mode
+    if m == "Torso" or m == "Body" then return "Body" end
+    if m == "Mixed" then
+        local chance = tonumber(hbFlags.mixedChance) or 50
+        local bucket = math.floor(os.clock() / 6)
+        local plr = nil
+        pcall(function() plr = Players:GetPlayerFromCharacter(model) end)
+        local id
+        if plr and plr.UserId and plr.UserId > 0 then
+            id = plr.UserId
+        else
+            id = 0
+            local nm = model:GetFullName()
+            for i = 1, #nm do id = (id * 31 + string.byte(nm, i)) % 100 end
+        end
+        return (((id + bucket * 61) % 100) < chance) and "Head" or "Body"
+    end
+    return "Head"
+end
+
+local function expandHead(model)
+    local hb = getHead(model)
+    if hb == nil then return end
+    local size = hbFlags.headSize or Vector3.new(16, 16, 16)
+    local key = hb:GetFullName()
+    if hbOrig[key] == nil then hbOrig[key] = hb.Size end
+    pcall(function()
+        if hb.Size ~= size then hb.Size = size end
+        hb.CanCollide = false
+        hb.Massless = true
+        hb.CanTouch = false
+        hb.CanQuery = true
+        hb.Transparency = 1
+    end)
+    pcall(function()
+        local ad = hb:FindFirstChild("HBShow")
+        if not ad then
+            ad = Instance.new("BoxHandleAdornment")
+            ad.Name = "HBShow"
+            ad.Adornee = hb
+            ad.Color3 = Color3.fromRGB(255, 60, 60)
+            ad.Transparency = 0.75
+            ad.AlwaysOnTop = true
+            ad.ZIndex = 5
+            ad.Parent = hb
+        end
+        ad.Size = size
+    end)
+end
+
+local function expandTorso(model)
+    local size = hbFlags.bodySize or Vector3.new(10, 10, 10)
+    for _, n in ipairs(TORSO_PARTS) do
+        local bd = model:FindFirstChild(n)
+        if bd and bd:IsA("BasePart") then
+            local key = bd:GetFullName()
+            if hbOrig[key] == nil then hbOrig[key] = bd.Size end
+            if hbCollide[key] == nil then hbCollide[key] = bd.CanCollide end
+            if hbMass[key] == nil then hbMass[key] = bd.Massless end
+            pcall(function()
+                if bd.Size ~= size then bd.Size = size end
+                bd.CanCollide = false
+                bd.Massless = true
+                bd.CanTouch = false
+                bd.CanQuery = true
+                bd.Transparency = 1
+            end)
+        end
+    end
+    local torso = model:FindFirstChild("UpperTorso")
+    if torso and torso:IsA("BasePart") then
+        pcall(function()
+            local ad = torso:FindFirstChild("BodyShow")
+            if not ad then
+                ad = Instance.new("BoxHandleAdornment")
+                ad.Name = "BodyShow"
+                ad.Adornee = torso
+                ad.Color3 = Color3.fromRGB(80, 160, 255)
+                ad.Transparency = 0.75
+                ad.AlwaysOnTop = true
+                ad.ZIndex = 5
+                ad.Parent = torso
+            end
+            ad.Size = size
+        end)
+    end
+end
+
+local function restoreHead(model)
+    local p = getHead(model)
+    if p == nil then return end
+    local key = p:GetFullName()
+    if hbOrig[key] ~= nil then
+        pcall(function() p.Size = hbOrig[key] end)
+    else
+        pcall(function() p.Size = STOCK_HB end)
+    end
+    pcall(function()
+        p.Massless = false
+        p.CanTouch = true
+    end)
+    local ad = p:FindFirstChild("HBShow")
+    if ad then pcall(function() ad:Destroy() end) end
+end
+
+local function restoreTorso(model)
+    for _, n in ipairs(TORSO_PARTS) do
+        local p = model:FindFirstChild(n)
+        if p and p:IsA("BasePart") then
+            local key = p:GetFullName()
+            pcall(function()
+                p.Size = hbOrig[key] or STOCK_UPPER
+                if hbCollide[key] ~= nil then p.CanCollide = hbCollide[key] else p.CanCollide = true end
+                if hbMass[key] ~= nil then p.Massless = hbMass[key] else p.Massless = false end
+                p.CanTouch = true
+            end)
+            local ad = p:FindFirstChild("BodyShow")
+            if ad then pcall(function() ad:Destroy() end) end
+        end
+    end
+end
+
+local function restoreStaleHRP(model)
+    local hrp = model:FindFirstChild("HumanoidRootPart")
+    if hrp and hrp:IsA("BasePart") and hrp.Size.X > 3 then
+        local key = hrp:GetFullName()
+        pcall(function()
+            hrp.Size = hbOrig[key] or STOCK_HRP
+            if hbCollide[key] ~= nil then hrp.CanCollide = hbCollide[key] else hrp.CanCollide = true end
+            if hbMass[key] ~= nil then hrp.Massless = hbMass[key] else hrp.Massless = false end
+            hrp.CanTouch = true
+        end)
+        local ad = hrp:FindFirstChild("BodyShow")
+        if ad then pcall(function() ad:Destroy() end) end
+    end
+end
+
+local function restoreModel(model)
+    restoreHead(model)
+    restoreTorso(model)
+    restoreStaleHitbox(model)
+    restoreStaleHRP(model)
+    _mixedCache[model] = nil
+end
+
+local function expandModel(model)
+    restoreStaleHitbox(model)
+    restoreStaleHRP(model)
+    local want = decideHit(model)
+    if want == "Body" then
+        expandTorso(model)
+        restoreHead(model)
+    else
+        expandHead(model)
+        restoreTorso(model)
+    end
+end
+
+local function clearAdornsIfSmall(model)
+    local hb = getHead(model)
+    if hb and not isBig(hb) then
+        local ad = hb:FindFirstChild("HBShow")
+        if ad then pcall(function() ad:Destroy() end) end
+    end
+    if not isTorsoBig(model) then
+        for _, n in ipairs(TORSO_PARTS) do
+            local p = model:FindFirstChild(n)
+            if p then
+                local ad = p:FindFirstChild("BodyShow")
+                if ad then pcall(function() ad:Destroy() end) end
+            end
+        end
+    end
+    restoreStaleHitbox(model)
+end
+
+-- Completely robust player loop for hitboxes
+local function applyHitboxes()
+    for _, targetPlayer in ipairs(Players:GetPlayers()) do
+        if targetPlayer ~= LP then
+            local m = targetPlayer.Character
+            if m and m:IsA("Model") then
+                local hb = m:FindFirstChild("HeadHB")
+                local torsoBig = isTorsoBig(m)
+                if not hbFlags.enabled then
+                    if (hb and isBig(hb)) or torsoBig then
+                        restoreModel(m)
+                    else
+                        clearAdornsIfSmall(m)
+                    end
+                elseif isEnemyChar(m) then
+                    expandModel(m)
+                else
+                    if (hb and isBig(hb)) or torsoBig then
+                        restoreModel(m)
+                    else
+                        clearAdornsIfSmall(m)
+                    end
+                end
+            end
+        end
+    end
+end
+
+-- --- AIMBOT & ESP LOGIC ---
+local function shouldIgnoreTeam(target)
+    if not Settings.TeamCheckEnabled then return false end
+    local teamList = Teams:GetTeams()
+    if #teamList <= 1 then return false end
+    return target.Team == LP.Team
+end
+
+local function isBehindWall(targetPosition, targetCharacter)
+    if not Settings.WallCheckEnabled then return false end
+    local origin = camera.CFrame.Position
+    local direction = targetPosition - origin
+    local raycastParams = RaycastParams.new()
+    raycastParams.FilterDescendantsInstances = {LP.Character, targetCharacter}
+    raycastParams.FilterType = Enum.RaycastFilterType.Exclude
+    local raycastResult = workspace:Raycast(origin, direction, raycastParams)
+    return raycastResult ~= nil
+end
+
+local function isValidTarget(target)
+    if not target or not target.Character or not target.Character:FindFirstChild(Settings.TargetPart) then return false end
+    if shouldIgnoreTeam(target) then return false end
+    local humanoid = target.Character:FindFirstChildOfClass("Humanoid")
+    if not humanoid or humanoid.Health <= 0 then return false end
+    local _, onScreen = camera:WorldToScreenPoint(target.Character[Settings.TargetPart].Position)
+    if not onScreen then return false end
+    if isBehindWall(target.Character[Settings.TargetPart].Position, target.Character) then return false end
+    return true
+end
+
+local function getClosestPlayerToMouse()
+    if Settings.StickyAimEnabled and isValidTarget(currentTarget) then
+        return currentTarget
+    end
+    local closestPlayer = nil
+    local radius = (fovCircle and fovCircle.Radius) or (Settings.FovRadius * 3)
+    local closestDistance = radius
+
+    for _, target in pairs(Players:GetPlayers()) do
+        if target ~= LP and target.Character and target.Character:FindFirstChild(Settings.TargetPart) then
+            if shouldIgnoreTeam(target) then continue end
+            local humanoid = target.Character:FindFirstChildOfClass("Humanoid")
+            if humanoid and humanoid.Health <= 0 then continue end
+            local targetPos3D = target.Character[Settings.TargetPart].Position
+            if isBehindWall(targetPos3D, target.Character) then continue end
+            local screenPos, onScreen = camera:WorldToScreenPoint(targetPos3D)
+            if onScreen then
+                local mousePos = Vector2.new(mouse.X, mouse.Y)
+                local distance = (Vector2.new(screenPos.X, screenPos.Y) - mousePos).Magnitude
+                if distance < closestDistance then
+                    closestDistance = distance
+                    closestPlayer = target
+                end
+            end
+        end
+    end
+    currentTarget = closestPlayer
+    return closestPlayer
+end
+
+local function aimAt(target)
+    if target and target.Character and target.Character:FindFirstChild(Settings.TargetPart) then
+        camera.CFrame = CFrame.new(camera.CFrame.Position, target.Character[Settings.TargetPart].Position)
+    end
+end
+
+local function createESP(playerTarget, character)
+    local bgui = Instance.new("BillboardGui")
+    bgui.Name = "CustomESP"
+    bgui.AlwaysOnTop = true
+    bgui.Size = UDim2.new(0, 300, 0, 50)
+    bgui.StudsOffset = Vector3.new(0, 3.5, 0)
+    
+    local tl = Instance.new("TextLabel", bgui)
+    tl.Size = UDim2.new(1, 0, 1, 0)
+    tl.BackgroundTransparency = 1
+    tl.TextStrokeTransparency = 0
+    tl.Font = Enum.Font.Code
+    tl.TextSize = 16
+    
+    local highlight = Instance.new("Highlight")
+    highlight.Name = "ESPHighlight"
+    highlight.FillColor = playerTarget.TeamColor and playerTarget.TeamColor.Color or Color3.fromRGB(255, 255, 255)
+    highlight.OutlineColor = Color3.new(1, 1, 1)
+    highlight.FillTransparency = Settings.HighlightAlpha
+    highlight.OutlineTransparency = 0
+    highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+    
+    return bgui, highlight
+end
+
+connect(mouse.Button2Down, function() holdingRightClick = true end)
+connect(mouse.Button2Up, function() 
+    holdingRightClick = false 
+    currentTarget = nil
+end)
+
+-- --- NEW CUSTOM GUI ---
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "ArsenalUniversalMenu"
+local ok = pcall(function() screenGui.Parent = CoreGui end)
+if not ok or not screenGui.Parent then 
+    screenGui.Parent = LP:WaitForChild("PlayerGui") 
+end
+
+cleanup(function()
+    pcall(function()
+        if fovCircle then fovCircle:Remove() end
+        screenGui:Destroy()
+    end)
+end)
+
+local mainFrame = Instance.new("Frame")
+mainFrame.Size = UDim2.new(0, 240, 0, 480)
+mainFrame.Position = UDim2.new(1, -260, 0.5, -240)
+mainFrame.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
+mainFrame.BorderSizePixel = 0
+mainFrame.Active = true
+mainFrame.Draggable = true
+mainFrame.ClipsDescendants = true
+mainFrame.Parent = screenGui
+Instance.new("UICorner", mainFrame).CornerRadius = UDim.new(0, 8)
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, -65, 0, 35)
+title.Position = UDim2.new(0, 10, 0, 0)
+title.Text = "Arsenal Universal Menu"
+title.TextColor3 = Color3.fromRGB(255, 255, 255)
+title.BackgroundTransparency = 1
+title.Font = Enum.Font.SourceSansBold
+title.TextSize = 15
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.Parent = mainFrame
+
+local closeBtn = Instance.new("TextButton")
+closeBtn.Size = UDim2.new(0, 25, 0, 25)
+closeBtn.Position = UDim2.new(1, -28, 0, 5)
+closeBtn.BackgroundColor3 = Color3.fromRGB(180, 50, 50)
+closeBtn.Text = "X"
+closeBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+closeBtn.Font = Enum.Font.SourceSansBold
+closeBtn.TextSize = 14
+closeBtn.Parent = mainFrame
+Instance.new("UICorner", closeBtn).CornerRadius = UDim.new(0, 4)
+
+local minimizeBtn = Instance.new("TextButton")
+minimizeBtn.Size = UDim2.new(0, 25, 0, 25)
+minimizeBtn.Position = UDim2.new(1, -56, 0, 5)
+minimizeBtn.BackgroundColor3 = Color3.fromRGB(45, 45, 45)
+minimizeBtn.Text = "_"
+minimizeBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+minimizeBtn.Font = Enum.Font.SourceSansBold
+minimizeBtn.TextSize = 16
+minimizeBtn.Parent = mainFrame
+Instance.new("UICorner", minimizeBtn).CornerRadius = UDim.new(0, 4)
+
+local scrollingFrame = Instance.new("ScrollingFrame")
+scrollingFrame.Size = UDim2.new(1, 0, 1, -40)
+scrollingFrame.Position = UDim2.new(0, 0, 0, 40)
+scrollingFrame.BackgroundTransparency = 1
+scrollingFrame.CanvasSize = UDim2.new(0, 0, 0, 820)
+scrollingFrame.ScrollBarThickness = 6
+scrollingFrame.Parent = mainFrame
+
+local uiList = Instance.new("UIListLayout")
+uiList.Padding = UDim.new(0, 4)
+uiList.HorizontalAlignment = Enum.HorizontalAlignment.Center
+uiList.SortOrder = Enum.SortOrder.LayoutOrder
+uiList.Parent = scrollingFrame
+
+local function createButton(text, color, order)
+    local btn = Instance.new("TextButton")
+    btn.Size = UDim2.new(0, 210, 0, 28)
+    btn.BackgroundColor3 = color
+    btn.Text = text
+    btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    btn.Font = Enum.Font.SourceSans
+    btn.TextSize = 13
+    btn.LayoutOrder = order
+    btn.Parent = scrollingFrame
+    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
+    return btn
+end
+
+-- GUI Buttons
+local rapidBtn = createButton("Rapid Fire: ON", Color3.fromRGB(50, 150, 50), 1)
+local infBtn = createButton("Infinite Ammo: ON", Color3.fromRGB(50, 150, 50), 2)
+local recoilBtn = createButton("No Recoil: ON", Color3.fromRGB(50, 150, 50), 3)
+local hbToggleBtn = createButton("Enemy Hitboxes: ON", Color3.fromRGB(50, 150, 50), 4)
+local modeBtn = createButton("Hitbox Target: Head", Color3.fromRGB(50, 80, 150), 5)
+
+local aimbotBtn = createButton("Aimbot: OFF [P]", Color3.fromRGB(180, 50, 50), 6)
+local teamCheckBtn = createButton("Team Check: ON", Color3.fromRGB(50, 150, 50), 7)
+local targetPartBtn = createButton("Aim Target: Head", Color3.fromRGB(50, 80, 150), 8)
+local fovToggleBtn = createButton("FOV Circle: ON", Color3.fromRGB(50, 150, 50), 9)
+local stickyBtn = createButton("Sticky Aim: ON", Color3.fromRGB(50, 150, 50), 10)
+local wallBtn = createButton("Wall Check: OFF", Color3.fromRGB(180, 50, 50), 11)
+
+local espMasterBtn = createButton("Master ESP: ON", Color3.fromRGB(50, 150, 50), 12)
+local espNameBtn = createButton("ESP Names: ON", Color3.fromRGB(50, 150, 50), 13)
+local espHealthBtn = createButton("ESP Health: ON", Color3.fromRGB(50, 150, 50), 14)
+local espDistBtn = createButton("ESP Distance: ON", Color3.fromRGB(50, 150, 50), 15)
+
+-- FOV Slider
+local sliderContainer = Instance.new("Frame")
+sliderContainer.Size = UDim2.new(0, 210, 0, 45)
+sliderContainer.BackgroundTransparency = 1
+sliderContainer.LayoutOrder = 16
+sliderContainer.Parent = scrollingFrame
+
+local sliderLabel = Instance.new("TextLabel")
+sliderLabel.Size = UDim2.new(1, 0, 0, 20)
+sliderLabel.Text = "FOV Radius: " .. Settings.FovRadius
+sliderLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+sliderLabel.BackgroundTransparency = 1
+sliderLabel.Font = Enum.Font.SourceSans
+sliderLabel.TextSize = 13
+sliderLabel.TextXAlignment = Enum.TextXAlignment.Left
+sliderLabel.Parent = sliderContainer
+
+local sliderBackground = Instance.new("Frame")
+sliderBackground.Size = UDim2.new(1, 0, 0, 8)
+sliderBackground.Position = UDim2.new(0, 0, 0, 25)
+sliderBackground.BackgroundColor3 = Color3.fromRGB(50, 50, 50)
+sliderBackground.BorderSizePixel = 0
+sliderBackground.Parent = sliderContainer
+Instance.new("UICorner", sliderBackground).CornerRadius = UDim.new(0, 4)
+
+local sliderButton = Instance.new("TextButton")
+sliderButton.Size = UDim2.new(0, 14, 0, 14)
+sliderButton.Position = UDim2.new((Settings.FovRadius - 1) / 99, -7, 0, -3)
+sliderButton.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+sliderButton.Text = ""
+sliderButton.Parent = sliderBackground
+Instance.new("UICorner", sliderButton).CornerRadius = UDim.new(1, 0)
+
+-- Hitbox Size Slider
+local hbSliderContainer = Instance.new("Frame")
+hbSliderContainer.Size = UDim2.new(0, 210, 0, 45)
+hbSliderContainer.BackgroundTransparency = 1
+hbSliderContainer.LayoutOrder = 17
+hbSliderContainer.Parent = scrollingFrame
+
+local hbSliderLabel = Instance.new("TextLabel")
+hbSliderLabel.Size = UDim2.new(1, 0, 0, 20)
+hbSliderLabel.Text = "Hitbox Size: " .. hbFlags.size
+hbSliderLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+hbSliderLabel.BackgroundTransparency = 1
+hbSliderLabel.Font = Enum.Font.SourceSans
+hbSliderLabel.TextSize = 13
+hbSliderLabel.TextXAlignment = Enum.TextXAlignment.Left
+hbSliderLabel.Parent = hbSliderContainer
+
+local hbSliderBackground = Instance.new("Frame")
+hbSliderBackground.Size = UDim2.new(1, 0, 0, 8)
+hbSliderBackground.Position = UDim2.new(0, 0, 0, 25)
+hbSliderBackground.BackgroundColor3 = Color3.fromRGB(50, 50, 50)
+hbSliderBackground.BorderSizePixel = 0
+hbSliderBackground.Parent = hbSliderContainer
+Instance.new("UICorner", hbSliderBackground).CornerRadius = UDim.new(0, 4)
+
+local hbSliderButton = Instance.new("TextButton")
+hbSliderButton.Size = UDim2.new(0, 14, 0, 14)
+hbSliderButton.Position = UDim2.new((hbFlags.size - 2) / 28, -7, 0, -3)
+hbSliderButton.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+hbSliderButton.Text = ""
+hbSliderButton.Parent = hbSliderBackground
+Instance.new("UICorner", hbSliderButton).CornerRadius = UDim.new(1, 0)
+
+-- --- UI EVENTS ---
+rapidBtn.MouseButton1Click:Connect(function()
+    gunFlags.rapid = not gunFlags.rapid
+    rapidBtn.Text = gunFlags.rapid and "Rapid Fire: ON" or "Rapid Fire: OFF"
+    rapidBtn.BackgroundColor3 = gunFlags.rapid and Color3.fromRGB(50, 150, 50) or Color3.fromRGB(180, 50, 50)
+    applyGuns()
+end)
+
+infBtn.MouseButton1Click:Connect(function()
+    gunFlags.infinite = not gunFlags.infinite
+    infBtn.Text = gunFlags.infinite and "Infinite Ammo: ON" or "Infinite Ammo: OFF"
+    infBtn.BackgroundColor3 = gunFlags.infinite and Color3.fromRGB(50, 150, 50) or Color3.fromRGB(180, 50, 50)
+    applyGuns()
+end)
+
+recoilBtn.MouseButton1Click:Connect(function()
+    gunFlags.norecoil = not gunFlags.norecoil
+    recoilBtn.Text = gunFlags.norecoil and "No Recoil: ON" or "No Recoil: OFF"
+    recoilBtn.BackgroundColor3 = gunFlags.norecoil and Color3.fromRGB(50, 150, 50) or Color3.fromRGB(180, 50, 50)
+    applyGuns()
+end)
+
+hbToggleBtn.MouseButton1Click:Connect(function()
+    hbFlags.enabled = not hbFlags.enabled
+    hbToggleBtn.Text = hbFlags.enabled and "Enemy Hitboxes: ON" or "Enemy Hitboxes: OFF"
+    hbToggleBtn.BackgroundColor3 = hbFlags.enabled and Color3.fromRGB(50, 150, 50) or Color3.fromRGB(180, 50, 50)
+    applyHitboxes()
+end)
+
+modeBtn.MouseButton1Click:Connect(function()
+    hbFlags.mode = (hbFlags.mode == "Head" and "Torso") or (hbFlags.mode == "Torso" and "Mixed") or "Head"
+    modeBtn.Text = "Hitbox Target: " .. hbFlags.mode
+    applyHitboxes()
+end)
+
+local function updateAimbotButton()
+    aimbotBtn.Text = Settings.AimbotActive and "Aimbot: ON [P]" or "Aimbot: OFF [P]"
+    aimbotBtn.BackgroundColor3 = Settings.AimbotActive and Color3.fromRGB(50, 150, 50) or Color3.fromRGB(180, 50, 50)
+    if not Settings.AimbotActive then currentTarget = nil end
+end
+
+aimbotBtn.MouseButton1Click:Connect(function()
+    Settings.AimbotActive = not Settings.AimbotActive
+    updateAimbotButton()
+end)
+
+teamCheckBtn.MouseButton1Click:Connect(function()
+    Settings.TeamCheckEnabled = not Settings.TeamCheckEnabled
+    teamCheckBtn.Text = Settings.TeamCheckEnabled and "Team Check: ON" or "Team Check: OFF"
+    teamCheckBtn.BackgroundColor3 = Settings.TeamCheckEnabled and Color3.fromRGB(50, 150, 50) or Color3.fromRGB(180, 50, 50)
+end)
+
+targetPartBtn.MouseButton1Click:Connect(function()
+    Settings.TargetPart = (Settings.TargetPart == "Head") and "HumanoidRootPart" or "Head"
+    targetPartBtn.Text = "Aim Target: " .. (Settings.TargetPart == "Head" and "Head" or "Body")
+end)
+
+fovToggleBtn.MouseButton1Click:Connect(function()
+    Settings.FovVisible = not Settings.FovVisible
+    if fovCircle then fovCircle.Visible = Settings.FovVisible end
+    fovToggleBtn.Text = Settings.FovVisible and "FOV Circle: ON" or "FOV Circle: OFF"
+    fovToggleBtn.BackgroundColor3 = Settings.FovVisible and Color3.fromRGB(50, 150, 50) or Color3.fromRGB(180, 50, 50)
+end)
+
+stickyBtn.MouseButton1Click:Connect(function()
+    Settings.StickyAimEnabled = not Settings.StickyAimEnabled
+    stickyBtn.Text = Settings.StickyAimEnabled and "Sticky Aim: ON" or "Sticky Aim: OFF"
+    stickyBtn.BackgroundColor3 = Settings.StickyAimEnabled and Color3.fromRGB(50, 150, 50) or Color3.fromRGB(180, 50, 50)
+    if not Settings.StickyAimEnabled then currentTarget = nil end
+end)
+
+wallBtn.MouseButton1Click:Connect(function()
+    Settings.WallCheckEnabled = not Settings.WallCheckEnabled
+    wallBtn.Text = Settings.WallCheckEnabled and "Wall Check: ON" or "Wall Check: OFF"
+    wallBtn.BackgroundColor3 = Settings.WallCheckEnabled and Color3.fromRGB(50, 150, 50) or Color3.fromRGB(180, 50, 50)
+end)
+
+espMasterBtn.MouseButton1Click:Connect(function()
+    Settings.EspEnabled = not Settings.EspEnabled
+    espMasterBtn.Text = Settings.EspEnabled and "Master ESP: ON" or "Master ESP: OFF"
+    espMasterBtn.BackgroundColor3 = Settings.EspEnabled and Color3.fromRGB(50, 150, 50) or Color3.fromRGB(180, 50, 50)
+end)
+
+espNameBtn.MouseButton1Click:Connect(function()
+    Settings.EspNames = not Settings.EspNames
+    espNameBtn.Text = Settings.EspNames and "ESP Names: ON" or "ESP Names: OFF"
+    espNameBtn.BackgroundColor3 = Settings.EspNames and Color3.fromRGB(50, 150, 50) or Color3.fromRGB(180, 50, 50)
+end)
+
+espHealthBtn.MouseButton1Click:Connect(function()
+    Settings.EspHealth = not Settings.EspHealth
+    espHealthBtn.Text = Settings.EspHealth and "ESP Health: ON" or "ESP Health: OFF"
+    espHealthBtn.BackgroundColor3 = Settings.EspHealth and Color3.fromRGB(50, 150, 50) or Color3.fromRGB(180, 50, 50)
+end)
+
+espDistBtn.MouseButton1Click:Connect(function()
+    Settings.EspDistance = not Settings.EspDistance
+    espDistBtn.Text = Settings.EspDistance and "ESP Distance: ON" or "ESP Distance: OFF"
+    espDistBtn.BackgroundColor3 = Settings.EspDistance and Color3.fromRGB(50, 150, 50) or Color3.fromRGB(180, 50, 50)
+end)
+
+local isMinimized = false
+minimizeBtn.MouseButton1Click:Connect(function()
+    isMinimized = not isMinimized
+    if isMinimized then
+        mainFrame.Size = UDim2.new(0, 240, 0, 40)
+        minimizeBtn.Text = "+"
+        scrollingFrame.Visible = false
+    else
+        mainFrame.Size = UDim2.new(0, 240, 0, 480)
+        minimizeBtn.Text = "_"
+        scrollingFrame.Visible = true
+    end
+end)
+
+closeBtn.MouseButton1Click:Connect(function()
+    pcall(function() if fovCircle then fovCircle:Remove() end end)
+    screenGui:Destroy()
+end)
+
+-- Safe UserInputService Keybind Listener
+connect(UIS.InputBegan, function(input, gameProcessed)
+    if gameProcessed then return end
+    if input.KeyCode == Enum.KeyCode.P then
+        Settings.AimbotActive = not Settings.AimbotActive
+        updateAimbotButton()
+    elseif input.KeyCode == Enum.KeyCode.F1 then
+        local anyOn = gunFlags.rapid or gunFlags.infinite or gunFlags.norecoil
+        gunFlags.rapid, gunFlags.infinite, gunFlags.norecoil = not anyOn, not anyOn, not anyOn
+        applyGuns()
+    elseif input.KeyCode == Enum.KeyCode.F5 then
+        hbFlags.enabled = not hbFlags.enabled
+        applyHitboxes()
+    elseif input.KeyCode == Enum.KeyCode.F6 then
+        hbFlags.mode = (hbFlags.mode == "Head" and "Torso") or (hbFlags.mode == "Torso" and "Mixed") or "Head"
+        if modeBtn then modeBtn.Text = "Hitbox Target: " .. hbFlags.mode end
+        applyHitboxes()
+    end
+end)
+
+local draggingSlider = false
+sliderButton.MouseButton1Down:Connect(function() draggingSlider = true end)
+
+local draggingHbSlider = false
+hbSliderButton.MouseButton1Down:Connect(function() draggingHbSlider = true end)
+
+connect(UIS.InputEnded, function(input) 
+    if input.UserInputType == Enum.UserInputType.MouseButton1 then 
+        draggingSlider = false 
+        draggingHbSlider = false
+    end 
+end)
+
+connect(UIS.InputChanged, function(input)
+    if input.UserInputType == Enum.UserInputType.MouseMovement then
+        local mousePos = UIS:GetMouseLocation()
+        
+        if draggingSlider then
+            local relativeX = mousePos.X - sliderBackground.AbsolutePosition.X
+            local percentage = math.clamp(relativeX / sliderBackground.AbsoluteSize.X, 0, 1)
+            
+            Settings.FovRadius = math.round(1 + (percentage * 99))
+            sliderButton.Position = UDim2.new(percentage, -7, 0, -3)
+            sliderLabel.Text = "FOV Radius: " .. Settings.FovRadius
+            if fovCircle then fovCircle.Radius = Settings.FovRadius * 3 end
+        elseif draggingHbSlider then
+            local relativeX = mousePos.X - hbSliderBackground.AbsolutePosition.X
+            local percentage = math.clamp(relativeX / hbSliderBackground.AbsoluteSize.X, 0, 1)
+            
+            hbFlags.size = math.round(2 + (percentage * 28))
+            hbFlags.headSize = Vector3.new(hbFlags.size, hbFlags.size, hbFlags.size)
+            hbFlags.bodySize = Vector3.new(hbFlags.size, hbFlags.size, hbFlags.size)
+            hbSliderButton.Position = UDim2.new(percentage, -7, 0, -3)
+            hbSliderLabel.Text = "Hitbox Size: " .. hbFlags.size
+            applyHitboxes()
+        end
+    end
+end)
+
+-- --- EVENT CONNECTIONS & MAIN LOOPS ---
+local pack = LP:FindFirstChild("Backpack")
+if pack then
+    connect(pack.ChildAdded, function(child)
+        task.wait(0.3)
+        patchLiveTool(child)
+    end)
+end
+
+connect(LP.CharacterAdded, function()
+    task.wait(1)
+    pcall(applyHitboxes)
+end)
+
+local hbAcc = 0
+connect(RunService.Heartbeat, function(dt)
+    hbAcc += dt
+    if hbAcc >= 0.5 then -- Faster continuous check for hitboxes
+        hbAcc = 0
+        pcall(applyHitboxes)
+    end
+
+    -- Update FOV circle position safely
+    if fovCircle then
+        local mp = UIS:GetMouseLocation()
+        fovCircle.Position = mp
+    end
+
+    -- Run Aimbot
+    if Settings.AimbotActive and holdingRightClick then
+        local closestPlayer = getClosestPlayerToMouse()
+        if closestPlayer then
+            aimAt(closestPlayer)
+        end
+    end
+
+    -- Run ESP
+    for _, targetPlayer in pairs(Players:GetPlayers()) do
+        if targetPlayer ~= LP and targetPlayer.Character then
+            local character = targetPlayer.Character
+            local hrp = character:FindFirstChild("HumanoidRootPart")
+            local hum = character:FindFirstChildOfClass("Humanoid")
+            
+            if hrp and hum then
+                local esp = hrp:FindFirstChild("CustomESP")
+                local highlight = character:FindFirstChild("ESPHighlight")
+                
+                if not esp or not highlight then
+                    local newEsp, newHighlight = createESP(targetPlayer, character)
+                    newEsp.Parent = hrp
+                    newHighlight.Parent = character
+                    esp = newEsp
+                    highlight = newHighlight
+                end
+
+                if Settings.EspEnabled and hum.Health > 0 then
+                    esp.Enabled = true
+                    highlight.Enabled = true
+                    local teamColor = targetPlayer.TeamColor and targetPlayer.TeamColor.Color or Color3.fromRGB(255, 255, 255)
+                    esp.TextLabel.TextColor3 = teamColor
+                    highlight.FillColor = teamColor
+                    
+                    local parts = {}
+                    if Settings.EspNames then table.insert(parts, "Name: " .. targetPlayer.Name) end
+                    if Settings.EspHealth then table.insert(parts, "Health: " .. math.floor(hum.Health)) end
+                    if Settings.EspDistance and LP.Character and LP.Character:FindFirstChild("HumanoidRootPart") then 
+                        local dist = math.floor((LP.Character.HumanoidRootPart.Position - hrp.Position).Magnitude)
+                        table.insert(parts, "Studs: " .. dist) 
+                    end
+                    esp.TextLabel.Text = table.concat(parts, " | ")
+                else
+                    esp.Enabled = false
+                    highlight.Enabled = false
+                end
+            end
+        end
+    end
+end)
+
+cleanup(function()
+    G.__AF_SINGLETON = nil
+end)
+
+print("[ArsenalFinal] Fully Fixed & Optimized Script loaded successfully!")
+applyGuns()
+applyHitboxes()
