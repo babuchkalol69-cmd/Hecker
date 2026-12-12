@@ -1,0 +1,160 @@
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local LocalPlayer = Players.LocalPlayer
+local Mouse = LocalPlayer:GetMouse()
+
+-- == GUI SETUP ==
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "BoomboxIDScanner"
+screenGui.ResetOnSpawn = false 
+screenGui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+
+local frame = Instance.new("Frame")
+frame.Size = UDim2.new(0, 250, 0, 100)
+frame.Position = UDim2.new(1, -270, 1, -120) -- Bottom right corner
+frame.BackgroundColor3 = Color3.fromRGB(35, 35, 35)
+frame.BorderSizePixel = 0
+frame.Active = true -- Important for dragging
+frame.Parent = screenGui
+
+local uiCorner = Instance.new("UICorner")
+uiCorner.CornerRadius = UDim.new(0, 8)
+uiCorner.Parent = frame
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, -35, 0, 30) -- Adjusted size to fit close button
+title.Position = UDim2.new(0, 10, 0, 5)
+title.BackgroundTransparency = 1
+title.Text = "Click a player to scan Boombox"
+title.TextColor3 = Color3.fromRGB(255, 255, 255)
+title.Font = Enum.Font.GothamBold
+title.TextSize = 12
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.Parent = frame
+
+-- Close Button
+local closeButton = Instance.new("TextButton")
+closeButton.Size = UDim2.new(0, 25, 0, 25)
+closeButton.Position = UDim2.new(1, -30, 0, 5)
+closeButton.BackgroundTransparency = 1
+closeButton.Text = "X"
+closeButton.TextColor3 = Color3.fromRGB(255, 100, 100)
+closeButton.Font = Enum.Font.GothamBold
+closeButton.TextSize = 14
+closeButton.Parent = frame
+
+local textBox = Instance.new("TextBox")
+textBox.Size = UDim2.new(0.9, 0, 0, 40)
+textBox.Position = UDim2.new(0.05, 0, 0.45, 0)
+textBox.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
+textBox.Text = "Waiting..."
+textBox.TextColor3 = Color3.fromRGB(0, 255, 127)
+textBox.Font = Enum.Font.Code
+textBox.TextSize = 14
+textBox.TextEditable = false 
+textBox.ClearTextOnFocus = false 
+textBox.Parent = frame
+
+local boxCorner = Instance.new("UICorner")
+boxCorner.CornerRadius = UDim.new(0, 5)
+boxCorner.Parent = textBox
+
+-- == DRAGGING LOGIC ==
+local dragging = false
+local dragInput
+local dragStart
+local startPos
+
+local function update(input)
+	local delta = input.Position - dragStart
+	frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+end
+
+frame.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		dragging = true
+		dragStart = input.Position
+		startPos = frame.Position
+
+		input.Changed:Connect(function()
+			if input.UserInputState == Enum.UserInputState.End then
+				dragging = false
+			end
+		end)
+	end
+end)
+
+frame.InputChanged:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+		dragInput = input
+	end
+end)
+
+UserInputService.InputChanged:Connect(function(input)
+	if input == dragInput and dragging then
+		update(input)
+	end
+end)
+
+-- == SCANNING LOGIC ==
+local clickConnection 
+clickConnection = Mouse.Button1Down:Connect(function()
+	local target = Mouse.Target
+	
+	if target then
+		local character = target
+		while character and character.Parent ~= game.Workspace do
+			character = character.Parent
+		end
+		
+		if character and character:IsA("Model") then
+			local foundSound = false
+			
+			local boomboxPart = character:FindFirstChild("BoomboxSoundPart")
+			if boomboxPart then
+				local sound = boomboxPart:FindFirstChild("BoomBoxSound")
+				if sound and sound:IsA("Sound") then
+					local rawId = sound.SoundId
+					local justNumbers = string.match(rawId, "%d+")
+					
+					textBox.Text = justNumbers or rawId
+					foundSound = true
+				end
+			end
+			
+			if not foundSound then
+				for _, item in pairs(character:GetDescendants()) do
+					if item:IsA("Sound") and item.Name == "BoomBoxSound" then
+						local rawId = item.SoundId
+						local justNumbers = string.match(rawId, "%d+")
+						
+						textBox.Text = justNumbers or rawId
+						foundSound = true
+						break 
+					end
+				end
+			end
+			
+			if not foundSound then
+				textBox.Text = "No Sound Found!"
+				textBox.TextColor3 = Color3.fromRGB(255, 100, 100)
+				task.wait(1.5)
+				-- Make sure the GUI still exists before resetting the text
+				if textBox.Parent then
+					textBox.Text = "Waiting..."
+					textBox.TextColor3 = Color3.fromRGB(0, 255, 127)
+				end
+			else
+				textBox.TextColor3 = Color3.fromRGB(0, 255, 127)
+			end
+		end
+	end
+end)
+
+-- == CLOSE LOGIC ==
+closeButton.MouseButton1Click:Connect(function()
+	if clickConnection then
+		clickConnection:Disconnect() -- Stops the mouse click detector
+	end
+	screenGui:Destroy() -- Removes the GUI completely
+end)
