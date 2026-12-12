@@ -1,0 +1,61 @@
+--fortline
+
+local Players = game:GetService("Players")
+local player = Players.LocalPlayer
+
+local function processTool(tool)
+    if not tool:IsA("Tool") then return end
+
+    -- Helper function to safely update ValueBase objects
+    local function setValue(parent, name, value)
+        local stat = parent:FindFirstChild(name)
+        if stat and stat:IsA("ValueBase") then
+            stat.Value = value
+        end
+    end
+
+    -- Ammo
+    setValue(tool, "CurrentAmmo", 10000)
+
+    -- Configuration folder check (based on your weapon structure)
+    local config = tool:FindFirstChild("Configuration")
+    if config then
+        setValue(config, "BulletSpeed", 100000)
+        setValue(config, "GravityFactor", 0)
+        setValue(config, "RecoilMax", 0)
+        setValue(config, "RecoilMin", 0)
+        setValue(config, "TotalRecoilMax", 0)
+        setValue(config, "ShotCooldown", 0)
+        setValue(config, "ReloadTime", 0)
+        setValue(config, "MaxSpread", 0)
+        setValue(config, "MinSpread", 0)
+        setValue(config, "MaxDistance", 100000)
+        setValue(config, "ChargeRate", 10000)
+        setValue(config, "", 0)
+    end
+end
+
+local function setupContainer(container)
+    if not container then return end
+    
+    -- Process existing tools in container
+    for _, item in ipairs(container:GetChildren()) do
+        processTool(item)
+    end
+    
+    -- Listen for tools added in the future
+    container.ChildAdded:Connect(processTool)
+end
+
+-- Monitor Backpack
+local backpack = player:WaitForChild("Backpack")
+setupContainer(backpack)
+
+-- Monitor Character (for equipped items)
+player.CharacterAdded:Connect(function(character)
+    setupContainer(character)
+end)
+
+if player.Character then
+    setupContainer(player.Character)
+end
