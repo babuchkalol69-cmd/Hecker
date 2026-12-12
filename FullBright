@@ -1,0 +1,115 @@
+--Made by gemini
+
+-- Tjänster som behövs
+local Players = game:GetService("Players")
+local Lighting = game:GetService("Lighting")
+local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+-- Spara originalinställningarna för ljuset så vi kan återgå till dem
+local origAmbient = Lighting.Ambient
+local origOutdoorAmbient = Lighting.OutdoorAmbient
+local origBrightness = Lighting.Brightness
+local origClockTime = Lighting.ClockTime
+
+local fullbrightActive = false
+
+-- --- SKAPA GUI ---
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "FullbrightGui"
+screenGui.ResetOnSpawn = false
+screenGui.Parent = playerGui
+
+-- Huvudknappen (den som går att dra runt)
+local fbButton = Instance.new("TextButton")
+fbButton.Name = "FullbrightButton"
+fbButton.Size = UDim2.new(0, 120, 0, 40)
+fbButton.Position = UDim2.new(0.05, 0, 0.2, 0) -- Startposition
+fbButton.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
+fbButton.TextColor3 = Color3.fromRGB(255, 255, 255)
+fbButton.TextSize = 14
+fbButton.Font = Enum.Font.SourceSansBold
+fbButton.Text = "Fullbright: Off"
+fbButton.BorderSizePixel = 0
+fbButton.Parent = screenGui
+
+-- Gör hörnen lite runda och snygga
+local uiCorner = Instance.new("UICorner")
+uiCorner.CornerRadius = UDim.new(0, 8)
+uiCorner.Parent = fbButton
+
+-- --- DRAGGABLE FUNKTION (Gör knappen flyttbar) ---
+local dragging, dragInput, dragStart, startPos
+
+local function update(input)
+	local delta = input.Position - dragStart
+	local targetPos = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+	TweenService:Create(fbButton, TweenInfo.new(0.1), {Position = targetPos}):Play()
+end
+
+fbButton.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		dragging = true
+		dragStart = input.Position
+		startPos = fbButton.Position
+		
+		input.Changed:Connect(function()
+			if input.UserInputState == Enum.UserInputState.End then
+				dragging = false
+			end
+		end)
+	end
+end)
+
+fbButton.InputChanged:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+		dragInput = input
+	end
+end)
+
+UserInputService.InputChanged:Connect(function(input)
+	if input == dragInput and dragging then
+		update(input)
+	end
+end)
+
+-- --- FULLBRIGHT LOGIK ---
+local function toggleFullbright()
+	fullbrightActive = not fullbrightActive
+	
+	if fullbrightActive then
+		-- Aktivera Fullbright
+		Lighting.Ambient = Color3.fromRGB(255, 255, 255)
+		Lighting.OutdoorAmbient = Color3.fromRGB(255, 255, 255)
+		Lighting.Brightness = 2
+		Lighting.ClockTime = 14
+		
+		fbButton.Text = "Fullbright: On"
+		fbButton.BackgroundColor3 = Color3.fromRGB(46, 204, 113) -- Grön färg
+	else
+		-- Återställ till original
+		Lighting.Ambient = origAmbient
+		Lighting.OutdoorAmbient = origOutdoorAmbient
+		Lighting.Brightness = origBrightness
+		Lighting.ClockTime = origClockTime
+		
+		fbButton.Text = "Fullbright: Off"
+		fbButton.BackgroundColor3 = Color3.fromRGB(40, 40, 40) -- Mörkgrå färg
+	end
+end
+
+-- Koppla klick till funktionen
+fbButton.MouseButton1Click:Connect(toggleFullbright)
+
+-- Håll koll om spelet ändrar ljuset i bakgrunden
+Lighting.Changed:Connect(function()
+	if fullbrightActive then
+		Lighting.Ambient = Color3.fromRGB(255, 255, 255)
+		Lighting.OutdoorAmbient = Color3.fromRGB(255, 255, 255)
+		Lighting.Brightness = 2
+		Lighting.ClockTime = 14
+	end
+end)
