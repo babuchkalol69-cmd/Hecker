@@ -1,0 +1,51 @@
+--Automatic, no reload for slop gun system
+
+local Players = game:GetService("Players")
+local player = Players.LocalPlayer
+
+local function processTool(tool)
+	if not tool:IsA("Tool") then return end
+
+	-- Set BoltReady to true
+	local boltReady = tool:FindFirstChild("BoltReady")
+	if boltReady and boltReady:IsA("BoolValue") then
+		boltReady.Value = true
+	end
+
+	-- Set Chambered to true
+	local chambered = tool:FindFirstChild("Chambered")
+	if chambered and chambered:IsA("BoolValue") then
+		chambered.Value = true
+	end
+
+	-- Set FireMode to 2
+	local fireMode = tool:FindFirstChild("FireMode")
+	if fireMode and fireMode:IsA("ValueBase") then
+		fireMode.Value = 2
+	end
+end
+
+local function setupContainer(container)
+	if not container then return end
+	
+	-- Process existing tools in container
+	for _, item in ipairs(container:GetChildren()) do
+		processTool(item)
+	end
+	
+	-- Listen for tools added in the future
+	container.ChildAdded:Connect(processTool)
+end
+
+-- Monitor Backpack
+local backpack = player:WaitForChild("Backpack")
+setupContainer(backpack)
+
+-- Monitor Character (for equipped items)
+player.CharacterAdded:Connect(function(character)
+	setupContainer(character)
+end)
+
+if player.Character then
+	setupContainer(player.Character)
+end
