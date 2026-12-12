@@ -1,0 +1,167 @@
+-- SPH 1.3.0 client patch (fixed drag + wallbang)
+-- executor or StarterPlayerScripts LocalScript
+
+local Players = game:GetService("Players")
+local CollectionService = game:GetService("CollectionService")
+local UserInputService = game:GetService("UserInputService")
+
+local LocalPlayer = Players.LocalPlayer
+local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
+
+local STATE = {
+	Wallbang = false,
+	Tagged = {}, -- { part = originalCanCollide }
+}
+
+local function applyWallbang(enabled)
+	if enabled then
+		for _, part in ipairs(workspace:GetDescendants()) do
+			if part:IsA("BasePart")
+				and not part:IsDescendantOf(LocalPlayer.Character)
+				and part.CanCollide
+				and not STATE.Tagged[part]
+			then
+				STATE.Tagged[part] = {
+					CanCollide = part.CanCollide,
+					CanQuery = part.CanQuery,
+				}
+				part.CanCollide = false
+				part.CanQuery = false
+				CollectionService:AddTag(part, "SPH_NoCollide")
+			end
+		end
+	else
+		for part, orig in pairs(STATE.Tagged) do
+			if part and part.Parent then
+				part.CanCollide = orig.CanCollide
+				part.CanQuery = orig.CanQuery
+				CollectionService:RemoveTag(part, "SPH_NoCollide")
+			end
+		end
+		table.clear(STATE.Tagged)
+	end
+end
+
+-- UI
+local gui = Instance.new("ScreenGui")
+gui.Name = "SPH_Patch"
+gui.ResetOnSpawn = false
+gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+gui.IgnoreGuiInset = true
+gui.Parent = PlayerGui
+
+local frame = Instance.new("Frame")
+frame.Name = "Main"
+frame.Size = UDim2.fromOffset(180, 90)
+frame.Position = UDim2.new(0, 20, 0.5, -45)
+frame.BackgroundColor3 = Color3.fromRGB(18, 18, 22)
+frame.BorderSizePixel = 0
+frame.Active = true
+frame.Parent = gui
+
+local corner = Instance.new("UICorner")
+corner.CornerRadius = UDim.new(0, 6)
+corner.Parent = frame
+
+local stroke = Instance.new("UIStroke")
+stroke.Color = Color3.fromRGB(55, 55, 65)
+stroke.Thickness = 1
+stroke.Parent = frame
+
+-- dedicated drag handle (title bar)
+local titleBar = Instance.new("TextButton")
+titleBar.Name = "TitleBar"
+titleBar.Size = UDim2.new(1, 0, 0, 26)
+titleBar.Position = UDim2.fromOffset(0, 0)
+titleBar.BackgroundTransparency = 1
+titleBar.Text = ""
+titleBar.AutoButtonColor = false
+titleBar.Parent = frame
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, -12, 1, 0)
+title.Position = UDim2.fromOffset(6, 0)
+title.BackgroundTransparency = 1
+title.Text = "SPH 1.3.0"
+title.TextColor3 = Color3.fromRGB(200, 200, 210)
+title.TextSize = 13
+title.Font = Enum.Font.GothamMedium
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.Parent = titleBar
+
+local function makeToggle(name, y, callback)
+	local btn = Instance.new("TextButton")
+	btn.Size = UDim2.new(1, -12, 0, 26)
+	btn.Position = UDim2.fromOffset(6, y)
+	btn.BackgroundColor3 = Color3.fromRGB(32, 32, 38)
+	btn.BorderSizePixel = 0
+	btn.Text = name .. "  OFF"
+	btn.TextColor3 = Color3.fromRGB(160, 160, 170)
+	btn.TextSize = 12
+	btn.Font = Enum.Font.Gotham
+	btn.Parent = frame
+
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(0, 4)
+	c.Parent = btn
+
+	local on = false
+	btn.MouseButton1Click:Connect(function()
+		on = not on
+		btn.Text = name .. (on and "  ON" or "  OFF")
+		btn.BackgroundColor3 = on and Color3.fromRGB(40, 70, 45) or Color3.fromRGB(32, 32, 38)
+		btn.TextColor3 = on and Color3.fromRGB(180, 220, 180) or Color3.fromRGB(160, 160, 170)
+		callback(on)
+	end)
+	return btn
+end
+
+makeToggle("Wallbang", 52, function(v)
+	STATE.Wallbang = v
+	applyWallbang(v)
+end)
+
+-- drag (title bar only)
+local dragging = false
+local dragStart, startPos
+
+titleBar.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1
+		or input.UserInputType == Enum.UserInputType.Touch
+	then
+		dragging = true
+		dragStart = input.Position
+		startPos = frame.Position
+	end
+end)
+
+titleBar.InputEnded:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1
+		or input.UserInputType == Enum.UserInputType.Touch
+	then
+		dragging = false
+	end
+end)
+
+UserInputService.InputChanged:Connect(function(input)
+	if not dragging then return end
+	if input.UserInputType == Enum.UserInputType.MouseMovement
+		or input.UserInputType == Enum.UserInputType.Touch
+	then
+		local delta = input.Position - dragStart
+		frame.Position = UDim2.new(
+			startPos.X.Scale,
+			startPos.X.Offset + delta.X,
+			startPos.Y.Scale,
+			startPos.Y.Offset + delta.Y
+		)
+	end
+end)
+
+UserInputService.InputEnded:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1
+		or input.UserInputType == Enum.UserInputType.Touch
+	then
+		dragging = false
+	end
+end)
